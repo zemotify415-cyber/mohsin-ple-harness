@@ -56,8 +56,15 @@ jobs:
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
           uv run python -m kit check ../my-harness --env-file local.env || uv run python -m kit check ../my-harness
-      - name: Prepare tasks (cap resources for 2-CPU runner)
+      - name: Cache dev tasks
         if: inputs.mode == 'dev-run'
+        id: tasks-cache
+        uses: actions/cache@v4
+        with:
+          path: ple-tasks
+          key: ple-tasks-v1
+      - name: Prepare tasks (cap resources for 2-CPU runner)
+        if: inputs.mode == 'dev-run' && steps.tasks-cache.outputs.cache-hit != 'true'
         working-directory: ple
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
