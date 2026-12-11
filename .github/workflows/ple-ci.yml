@@ -56,6 +56,24 @@ jobs:
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
           uv run python -m kit check ../my-harness --env-file local.env || uv run python -m kit check ../my-harness
+      - name: Prepare tasks (cap resources for 2-CPU runner)
+        if: inputs.mode == 'dev-run'
+        working-directory: ple
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uv run python - <<'PY'
+          from huggingface_hub import snapshot_download
+          import os, pathlib, re
+          snapshot_download('google/physical-engineerings-last-exam', repo_type='dataset', token=os.environ['HF_TOKEN'], local_dir='../ple-tasks', allow_patterns=['tasks/**'])
+          n=0
+          for t in pathlib.Path('../ple-tasks/tasks').glob('*/task.toml'):
+              s=t.read_text()
+              s=re.sub(r'(?m)^cpus\s*=.*$', 'cpus = 2', s)
+              s=re.sub(r'(?m)^memory_mb\s*=.*$', 'memory_mb = 4096', s)
+              t.write_text(s); n+=1
+          print('patched task.toml files:', n)
+          PY
       - name: Dev run
         if: inputs.mode == 'dev-run'
         working-directory: ple
@@ -65,9 +83,9 @@ jobs:
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
           if [ -n "${{ inputs.tasks }}" ]; then
-            uv run python eval/run.py ../my-harness --env-file local.env --tasks "${{ inputs.tasks }}" || true
+            uv run python eval/run.py ../my-harness --env-file local.env --tasks "${{ inputs.tasks }}" --tasks-dir ../ple-tasks/tasks --trials 1 || true
           else
-            uv run python eval/run.py ../my-harness --env-file local.env || true
+            uv run python eval/run.py ../my-harness --env-file local.env --tasks-dir ../ple-tasks/tasks --trials 1 || true
           fi
           echo "=== results.json ==="; cat runs/*/results.json 2>/dev/null | head -c 6000; echo
           echo "=== harbor.log tail ==="; tail -n 120 runs/*/attempt1/harbor.log 2>/dev/null
