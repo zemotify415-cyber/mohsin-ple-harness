@@ -1,0 +1,23 @@
+# Mohsin Abid's entry for Google - Agent Harness on
+# Physical-Engineering's Last Exam (Kaggle).
+# Based on the competition's custom-openai sample (Apache-2.0, Google LLC).
+
+name: mohsin-ple-harness
+model_api: google-cloud/claude-opus-5-5
+install: >-
+  uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
+env:
+  # Claude Opus 5.5 is a large-context model. Compaction summarisation is
+  # lossy for engineering work (numbers, assumptions, file states), so it is
+  # deferred until the prompt reaches 400k tokens, leaving room for the
+  # 32k-token reply; if the endpoint's window is smaller, the harness's
+  # context-full remedy compacts earlier automatically.
+  COMPACT_AT_TOKENS: "400000"
+  # Verification phase: reserve 20% of each task's budget for an independent
+  # read-only verifier plus up to 2 fix rounds; the verifier runs at lower
+  # reasoning effort than the worker (max) to control cost.
+  VERIFY_SHARE: "0.20"
+  MAX_FIX_ROUNDS: "2"
+  VERIFIER_EFFORT: "medium"
