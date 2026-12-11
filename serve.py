@@ -88,7 +88,7 @@ MAX_FIX_ROUNDS = int(os.environ.get("MAX_FIX_ROUNDS", "2"))
 VERIFIER_EFFORT = os.environ.get("VERIFIER_EFFORT", "medium")
 VERIFY_MIN_TASK_SEC = float(os.environ.get("VERIFY_MIN_TASK_SEC", "900"))
 VERIFY_ENABLED = os.environ.get("VERIFY", "1") != "0"
-RETRY_WAITS = (5, 15, 30, 60, 120)
+RETRY_WAITS = (5, 15, 30, 60, 120, 240, 300, 300, 300, 300, 300, 300)  # ride out model 503/429 spikes; bounded by task time reserve
 # How endpoints word an error saying the conversation no longer fits (xAI's:
 # "maximum prompt length is N but the request contains M tokens"). OpenAI's
 # error for too many tools ("'tools': array too long") does not match.
