@@ -73,6 +73,9 @@ jobs:
           echo "=== harbor.log tail ==="; tail -n 120 runs/*/attempt1/harbor.log 2>/dev/null
           echo "=== trial files ==="; find runs -maxdepth 6 -type f | head -50
           echo "=== grader/serve logs ==="; for f in $(find runs -name "GRADER_FAILED.txt" -o -name "serve.log" -o -name "grade.log" | head -8); do echo "--- $f"; tail -n 40 "$f"; done
+          echo "=== exception.txt ==="; for f in $(find runs -name exception.txt | head -3); do echo "--- $f"; cat "$f"; done
+          echo "=== trial.log tail ==="; for f in $(find runs -name trial.log | head -2); do echo "--- $f"; tail -n 60 "$f"; done
+          echo "=== job.log tail ==="; tail -n 60 runs/*/job/job.log 2>/dev/null
           ls -la ../my-harness/artifacts/ || true
           uv run python -m kit artifacts ../my-harness || true
       - name: Upload artifacts and results
