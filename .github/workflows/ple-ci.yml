@@ -69,6 +69,10 @@ jobs:
           else
             uv run python eval/run.py ../my-harness --env-file local.env || true
           fi
+          echo "=== results.json ==="; cat runs/*/results.json 2>/dev/null | head -c 6000; echo
+          echo "=== harbor.log tail ==="; tail -n 120 runs/*/attempt1/harbor.log 2>/dev/null
+          echo "=== trial files ==="; find runs -maxdepth 6 -type f | head -50
+          echo "=== grader/serve logs ==="; for f in $(find runs -name "GRADER_FAILED.txt" -o -name "serve.log" -o -name "grade.log" | head -8); do echo "--- $f"; tail -n 40 "$f"; done
           ls -la ../my-harness/artifacts/ || true
           uv run python -m kit artifacts ../my-harness || true
       - name: Upload artifacts and results
