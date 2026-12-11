@@ -44,7 +44,16 @@ jobs:
         run: |
           cp submission.yaml submission.yaml.submitted
           sed -i "s|^model_api:.*|model_api: ${{ inputs.model }}|" submission.yaml
-          grep '^model_api:' submission.yaml
+          case "${{ inputs.model }}" in
+            openai-compatible/*)
+              if grep -q '^model_base_url:' submission.yaml; then
+                sed -i "s|^model_base_url:.*|model_base_url: https://integrate.api.nvidia.com/v1|" submission.yaml
+              else
+                printf 'model_base_url: https://integrate.api.nvidia.com/v1\n' >> submission.yaml
+              fi
+              ;;
+          esac
+          grep -E '^(model_api|model_base_url):' submission.yaml
           git config user.email "ci@local" && git config user.name "ci"
           git add -A && git commit -qm "ci: local model for kit/dev run" || true
       - name: Kit check
@@ -53,13 +62,17 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
+          case "${{ inputs.model }}" in
+            openai-compatible/*) printf 'MODEL_API_KEY=%s\n' "$NVIDIA_API_KEY" >> local.env ;;
+          esac
           uv run python -m kit check ../my-harness --env-file local.env || uv run python -m kit check ../my-harness
       - name: Cache dev tasks
         if: inputs.mode == 'dev-run'
         id: tasks-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ple-tasks
           key: ple-tasks-v1
@@ -81,14 +94,24 @@ jobs:
               t.write_text(s); n+=1
           print('patched task.toml files:', n)
           PY
+      - name: Save dev tasks cache
+        if: always() && inputs.mode == 'dev-run' && steps.tasks-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ple-tasks
+          key: ple-tasks-v1
       - name: Dev run
         if: inputs.mode == 'dev-run'
         working-directory: ple
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
+          case "${{ inputs.model }}" in
+            openai-compatible/*) printf 'MODEL_API_KEY=%s\n' "$NVIDIA_API_KEY" >> local.env ;;
+          esac
           if [ -n "${{ inputs.tasks }}" ]; then
             uv run python eval/run.py ../my-harness --env-file local.env --tasks "${{ inputs.tasks }}" --tasks-dir ../ple-tasks/tasks --trials 1 || true
           else
