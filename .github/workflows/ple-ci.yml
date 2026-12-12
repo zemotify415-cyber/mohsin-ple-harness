@@ -47,9 +47,9 @@ jobs:
           case "${{ inputs.model }}" in
             openai-compatible/*)
               if grep -q '^model_base_url:' submission.yaml; then
-                sed -i "s|^model_base_url:.*|model_base_url: https://router.huggingface.co/v1|" submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
+                sed -i "s|^model_base_url:.*|model_base_url: https://api.sambanova.ai/v1|" submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
               else
-                printf 'model_base_url: https://router.huggingface.co/v1\n' >> submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
+                printf 'model_base_url: https://api.sambanova.ai/v1\n' >> submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
               fi
               grep -q MAX_OUTPUT_TOKENS submission.yaml || sed -i '/COMPACT_AT_TOKENS/a\  MAX_OUTPUT_TOKENS: "8000"' submission.yaml
               ;;
