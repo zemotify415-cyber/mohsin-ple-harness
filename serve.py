@@ -1256,6 +1256,24 @@ class Agent:
             del c[field]; removed = True
       if removed:
         return True
+    if "parse tool call" in error or "tool call arguments" in error:
+      # Model emitted malformed tool-call JSON (seen on Groq gpt-oss).
+      # Nudge and retry instead of giving up the whole task.
+      self._parse_nudges = getattr(self, "_parse_nudges", 0) + 1
+      if self._parse_nudges > 5:
+        return False
+      last = self.messages[-1] if self.messages else {}
+      if not (isinstance(last, dict) and last.get("tool_calls")):
+        self.messages.append({
+            "role": "user",
+            "content": (
+                "Your previous tool call could not be parsed as JSON. "
+                "Retry the same step with a single valid tool call: "
+                "arguments must be one complete JSON object, no trailing "
+                "text, and keep long file contents in smaller chunks."
+            ),
+        })
+      return True
     if CONTEXT_FULL.search(error):
       # The conversation does not fit. Try in this order:
       # 1. fewer output tokens, when the error shows that alone makes room
