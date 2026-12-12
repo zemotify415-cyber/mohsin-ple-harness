@@ -1292,7 +1292,26 @@ class Agent:
         if isinstance(c, str) and len(c) > cap:
           m["content"] = c[: cap // 2] + "\n...[trimmed]...\n" + c[-cap // 2:]
           changed = True
-      return changed
+      if changed:
+        return True
+      # Many small messages: drop the oldest turns (keep system, first
+      # user task, and the most recent messages), then remove orphaned
+      # tool results whose assistant call was dropped.
+      if len(self.messages) > 8:
+        head = [m for m in self.messages[:2]]
+        tail = self.messages[-6:]
+        kept_ids = {
+            c.get("id")
+            for m in head + tail if isinstance(m, dict)
+            for c in (m.get("tool_calls") or [])
+        }
+        self.messages = head + [
+            m for m in tail
+            if not (isinstance(m, dict) and m.get("role") == "tool"
+                    and m.get("tool_call_id") not in kept_ids)
+        ]
+        return True
+      return False
     if CONTEXT_FULL.search(error):
       # The conversation does not fit. Try in this order:
       # 1. fewer output tokens, when the error shows that alone makes room
