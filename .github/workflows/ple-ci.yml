@@ -47,9 +47,9 @@ jobs:
           case "${{ inputs.model }}" in
             openai-compatible/*)
               if grep -q '^model_base_url:' submission.yaml; then
-                sed -i "s|^model_base_url:.*|model_base_url: https://integrate.api.nvidia.com/v1|" submission.yaml
+                sed -i "s|^model_base_url:.*|model_base_url: https://router.huggingface.co/v1|" submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "100000"/' submission.yaml
               else
-                printf 'model_base_url: https://integrate.api.nvidia.com/v1\n' >> submission.yaml
+                printf 'model_base_url: https://router.huggingface.co/v1\n' >> submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "100000"/' submission.yaml
               fi
               ;;
           esac
@@ -62,11 +62,11 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          MODEL_API_KEY: ${{ secrets.DEV_MODEL_KEY }}
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
           case "${{ inputs.model }}" in
-            openai-compatible/*) printf 'MODEL_API_KEY=%s\n' "$NVIDIA_API_KEY" >> local.env ;;
+            openai-compatible/*) printf 'MODEL_API_KEY=%s\n' "$MODEL_API_KEY" >> local.env ;;
           esac
           uv run python -m kit check ../my-harness --env-file local.env || uv run python -m kit check ../my-harness
       - name: Cache dev tasks
@@ -106,11 +106,11 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          MODEL_API_KEY: ${{ secrets.DEV_MODEL_KEY }}
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
           case "${{ inputs.model }}" in
-            openai-compatible/*) printf 'MODEL_API_KEY=%s\n' "$NVIDIA_API_KEY" >> local.env ;;
+            openai-compatible/*) printf 'MODEL_API_KEY=%s\n' "$MODEL_API_KEY" >> local.env ;;
           esac
           if [ -n "${{ inputs.tasks }}" ]; then
             uv run python eval/run.py ../my-harness --env-file local.env --tasks "${{ inputs.tasks }}" --tasks-dir ../ple-tasks/tasks --trials 1 || true
