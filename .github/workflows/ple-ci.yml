@@ -51,7 +51,8 @@ jobs:
               else
                 printf 'model_base_url: https://api.groq.com/openai/v1\n' >> submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "6000"/' submission.yaml
               fi
-              grep -q MAX_OUTPUT_TOKENS submission.yaml || sed -i '/COMPACT_AT_TOKENS/a\  MAX_OUTPUT_TOKENS: "4000"' submission.yaml ;;              ;;
+              grep -q MAX_OUTPUT_TOKENS submission.yaml || sed -i '/COMPACT_AT_TOKENS/a\  MAX_OUTPUT_TOKENS: "4000"' submission.yaml
+              ;;
           esac
           grep -E '^(model_api|model_base_url):' submission.yaml
           git config user.email "ci@local" && git config user.name "ci"
