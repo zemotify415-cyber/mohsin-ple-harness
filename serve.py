@@ -1208,7 +1208,7 @@ class Agent:
         await self.record(reply)
         return reply
       except openai.APIStatusError as exc:
-        if exc.status_code == 400 and await self.remedy(str(exc)):
+        if exc.status_code in (400, 413) and await self.remedy(str(exc)):
           continue
         if not (exc.status_code in (408, 409, 429) or exc.status_code >= 500):
           raise
@@ -1274,6 +1274,22 @@ class Agent:
             ),
         })
       return True
+    if "Request too large" in error or "tokens per minute" in error:
+      # Per-minute request-size cap (e.g. Groq free 8000 TPM): shrink the
+      # largest message contents progressively and retry.
+      self._shrinks = getattr(self, "_shrinks", 0) + 1
+      if self._shrinks > 6:
+        return False
+      cap = max(800, 6000 // (2 ** (self._shrinks - 1)))
+      changed = False
+      for m in self.messages:
+        if not isinstance(m, dict) or m.get("role") == "system":
+          continue
+        c = m.get("content")
+        if isinstance(c, str) and len(c) > cap:
+          m["content"] = c[: cap // 2] + "\n...[trimmed]...\n" + c[-cap // 2:]
+          changed = True
+      return changed
     if CONTEXT_FULL.search(error):
       # The conversation does not fit. Try in this order:
       # 1. fewer output tokens, when the error shows that alone makes room
