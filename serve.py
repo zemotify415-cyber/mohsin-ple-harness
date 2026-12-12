@@ -142,6 +142,7 @@ DELTA_FIELDS = {
     "annotations",
     "reasoning_content",
     "reasoning",
+    "channel",  # gpt-oss harmony field; Groq rejects it echoed back
 }
 
 client = openai.AsyncOpenAI(
@@ -1243,6 +1244,18 @@ class Agent:
     Returns:
       True if the request parameters were adjusted and the call can be retried.
     """
+    unsupported = re.search(r"property '([A-Za-z0-9_]+)' is unsupported", error)
+    if unsupported:
+      field = unsupported.group(1)
+      removed = False
+      for m in self.messages:
+        if isinstance(m, dict) and field in m:
+          del m[field]; removed = True
+        for c in (m.get("tool_calls") or []) if isinstance(m, dict) else []:
+          if isinstance(c, dict) and field in c:
+            del c[field]; removed = True
+      if removed:
+        return True
     if CONTEXT_FULL.search(error):
       # The conversation does not fit. Try in this order:
       # 1. fewer output tokens, when the error shows that alone makes room
