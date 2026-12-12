@@ -1382,7 +1382,7 @@ class Agent:
       return False
     limit = re.search(r"(\d+)\s*\(exclusive\)", error)
     stated = re.search(
-        r"at most (\d+)|(\d+), which is the maximum|maximum (?:allowed"
+        r"at most (\d+)|less than or equal to (\d+)|(\d+), which is the maximum|maximum (?:allowed"
         r" )?(?:number of )?(?:output|"
         r"completion) tokens (?:is |of )?(\d+)",
         error,
