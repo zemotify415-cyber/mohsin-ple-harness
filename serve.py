@@ -182,7 +182,10 @@ disagreement before finishing.
 9. ONE SOURCE OF TRUTH. Generate ALL deliverables from one saved script and one set of computed data structures; never hand-type a number into a second file (pdf, narrative, summary) that was computed for a spreadsheet. Cross-file disagreement is a classic zero-credit failure. End with an automated agreement check: re-open every deliverable, assert sheet/section names and headers match the contract/template EXACTLY, assert row counts equal your checklist enumeration, and assert totals/key values agree across files; print PASS/FAIL per item and fix every FAIL before finishing. Start spreadsheets/drawings from the provided templates, preserving names, headers, layers and units.
 10. GOVERNING DOCUMENTS. List superseded/archive/wrong-project documents explicitly and never cite or use them; where documents conflict, follow the stated precedence (e.g. as-built over design, later revision, project-specific over generic) and record each conflict and resolution in the deliverable.
 11. TOKEN DIET. Do not dump whole PDFs/spreadsheets/drawings into context repeatedly: extract text/tables to files once, then grep/head the slices you need and print compact summaries (shapes, headers, min/max, counts). Write code to files and re-run it instead of re-sending long inline scripts.
-12. TIME. You have about {minutes} minutes in total; the time left is shown after tool results. Budget it: \
+12. FEASIBILITY BEFORE POLISH. A beautiful infeasible design scores near zero: objective credit usually requires EVERY hard constraint satisfied. Build a self-check script that enumerates the contract's hard constraints (geometry/footprint, catalogue membership, capacity vs demand, drift/deflection limits, spacing, electrical/structural caps, package completeness) and prints PASS/FAIL with utilisation ratios. Iterate the design variables in code until every check passes; never submit with utilisation > 1, infinite/zero cost, or absurd magnitudes (e.g. deflection comparable to the span, negative flows, temperatures outside physical range) - those signal unit/scale errors: recheck units, coordinate extents and factors of 12/1000 before anything else.
+13. CATALOGUE AND GEOMETRY FIDELITY. Select only items/sizes/models that exist verbatim in the provided catalogue/schedules (copy ids exactly; if your computed need falls between catalogue entries, take the next stronger entry, never invent an intermediate). Copy geometry (footprint, grid, heights, locations) from the drawings/templates, preserving coordinate system and units; dump template sheet names, headers, example rows and drawing layers/extents first and match them. Verify every register row by grepping its clause/value in the extracted source text; drop any row you cannot verify verbatim - wrong rows poison precision and can forfeit families.
+14. OPTIMISE AFTER FEASIBLE. Once feasible, sweep the catalogue/alternatives in code for a cheaper/lighter feasible option (objective is often the largest score share); keep the cheapest design that still passes every self-check, and record the sweep.
+15. TIME. You have about {minutes} minutes in total; the time left is shown after tool results. Budget it: \
 write a first COMPLETE deliverable set by about step 15 or 20% of the time, whichever comes first, then refine in place; draft first, refine second, and always leave time to write the final summary. An independent verifier will \
 review your deliverables afterwards, so make files self-explanatory: state assumptions, units, codes and \
 key results inside the deliverables themselves, not only in your summary.
@@ -205,6 +208,7 @@ is a gap even if its content is right.
 arithmetic. Check units, magnitudes, sign conventions, load cases/combinations, and that stated codes, \
 standards and assumptions are actually applied consistently.
 - Check COVERAGE, not just correctness: enumerate every graded item/combination from the task (sheets, columns, scenarios x lines/stations, sections, tables, register rows) and count what is actually present; missing combinations and a thin register are gaps even if present values are right. Assert headers/sheet names match the contract or template exactly, and that totals/key numbers agree across every file and the summary (recompute from the files, not the summary).
+- FEASIBILITY GATE: recompute utilisation ratios and physical magnitudes. Any utilisation > 1, non-finite or zero cost, deflection/flow/temperature outside physical range, geometry outside the stated footprint, or a selected item/size/model not verbatim in the provided catalogue is a GAPS item - never PASS an infeasible design however complete it looks.
 - Look for the classic failure modes: missing deliverable, placeholder/TODO content, numbers that disagree \
 between files or with the summary, unstated or unjustified assumptions, results that fail the task's own \
 stated checks or tolerances.
@@ -960,7 +964,7 @@ class Agent:
 
   async def _loop(self) -> str:
     # head: the text of an answer cut off at the output limit
-    nudges, head, turns, nudged = 0, "", 0, False
+    nudges, head, turns, nudged = 0, "", 0, set()
     while True:
       left = self.session.time_left()
       # wrap up early enough that the summary call itself ends before the
@@ -1027,16 +1031,29 @@ class Agent:
             {"role": "tool", "tool_call_id": call["id"], "content": result}
         )
       turns += 1
-      if self.role == "worker" and not nudged and turns >= 15:
-        nudged = True
-        self.messages.append({"role": "user", "content": (
-            "CHECKPOINT: by now a first COMPLETE deliverable set should exist "
-            "at the exact contract paths (rough is fine). If it does not, "
-            "stop exploring and write it now from your checklist, then "
-            "refine in place. Confirm coverage: every enumerated "
-            "combination/section/register row present, headers exact, "
-            "numbers generated from one script and agreeing across files."
-        )})
+      checkpoints = {
+          8: ("CHECKPOINT 1: write your contract+checklist file now (every "
+              "deliverable, sheet/section, combination, expected row count) "
+              "and dump template headers/layers/extents. Then draft."),
+          15: ("CHECKPOINT 2: a first COMPLETE deliverable set should exist "
+               "at the exact contract paths (rough is fine). If it does not, "
+               "stop exploring and write it now from your checklist, then "
+               "refine in place. Confirm coverage, exact headers, one-script "
+               "numbers agreeing across files."),
+          35: ("CHECKPOINT 3 - FEASIBILITY GATE: stop exploring. Run your "
+               "self-check script enumerating every hard constraint with "
+               "PASS/FAIL and utilisation ratios; fix every FAIL by "
+               "iterating design variables/catalogue selections in code "
+               "(next stronger catalogue entry, never invented sizes), "
+               "recheck units/extents for absurd magnitudes, verify each "
+               "register row verbatim in source text, then sweep for the "
+               "cheapest feasible option. Do not finish with a FAIL."),
+      }
+      if self.role == "worker":
+        for at, note in checkpoints.items():
+          if turns >= at and at not in nudged:
+            nudged.add(at)
+            self.messages.append({"role": "user", "content": note})
       left = self.session.time_left()
       if left is not None:
         self.messages[-1]["content"] += f"\n[{int(left // 60)} minutes left]"
@@ -2087,12 +2104,29 @@ def verdict_passed(verdict: str) -> bool:
   return False
 
 
+async def package_inventory(session: taskbridge.Session) -> str:
+  """Deterministic deliverable listing handed to the verifier."""
+  command = (
+      "find . -path ./node_modules -prune -o -type f "
+      "\\( -path '*/output/*' -o -name 'submission.zip' \\) "
+      "-printf '%s\\t%p\\n' 2>/dev/null | head -n 60; "
+      "for z in $(find . -name submission.zip 2>/dev/null | head -n 3); "
+      "do echo \"== $z\"; unzip -l \"$z\" 2>/dev/null | head -n 40; done"
+  )
+  try:
+    result = await session.exec(command, timeout_sec=30)
+    return clip((result.get("output") or "").strip(), 4000)
+  except Exception:  # pylint: disable=broad-exception-caught
+    return ""
+
+
 async def verify_once(
     session: taskbridge.Session,
     worker: Agent,
     summary: str,
     missing: list[str],
     stop_at_left: float,
+    inventory: str = "",
 ) -> str:
   """Runs one fresh-conversation verifier pass; returns its verdict text."""
   verifier = Agent(
@@ -2113,6 +2147,8 @@ async def verify_once(
       "TASK:\n" + session.instruction
       + "\n\nWORKER'S SUMMARY (unverified claims):\n" + (summary or "(none)")
       + missing_note
+      + ("\n\nDETERMINISTIC PACKAGE INVENTORY (sizes in bytes):\n"
+         + inventory if inventory else "")
       + "\n\nCheck the deliverables now and reply PASS or GAPS as instructed."
   )
   return await verifier.run(system=VERIFIER_SYSTEM, user=prompt)
@@ -2160,7 +2196,8 @@ async def solve(session: taskbridge.Session) -> str:
           session, candidate_paths(session.instruction)
       )
       verdict = await verify_once(
-          session, worker, summary, missing, stop_at_left=keep
+          session, worker, summary, missing, stop_at_left=keep,
+          inventory=await package_inventory(session),
       )
       await session.log(f"verifier (round {fix_round}): {verdict[:1500]}")
       if verdict_passed(verdict):
