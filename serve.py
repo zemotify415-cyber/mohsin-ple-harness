@@ -84,7 +84,13 @@ FINISH_MARGIN_SEC = 180
 # verify+fix, fix rounds allowed, verifier reasoning effort, and the shortest
 # task that gets verified at all (smoke/cancel tests stay single-pass).
 VERIFY_SHARE = float(os.environ.get("VERIFY_SHARE", "0.20"))
-MAX_FIX_ROUNDS = int(os.environ.get("MAX_FIX_ROUNDS", "2"))
+MAX_FIX_ROUNDS = int(os.environ.get("MAX_FIX_ROUNDS", "3"))
+# Minimum tool turns before a text-only reply may end a phase (round-4:
+# tasks were ending in ~400s of a 6h budget with empty deliverables).
+MIN_WORKER_TURNS = int(os.environ.get("MIN_WORKER_TURNS", "10"))
+MIN_FIX_TURNS = int(os.environ.get("MIN_FIX_TURNS", "5"))
+MIN_VERIFIER_TURNS = int(os.environ.get("MIN_VERIFIER_TURNS", "2"))
+MAX_SAFEGUARD_ROUNDS = int(os.environ.get("MAX_SAFEGUARD_ROUNDS", "4"))
 VERIFIER_EFFORT = os.environ.get("VERIFIER_EFFORT", "medium")
 VERIFY_MIN_TASK_SEC = float(os.environ.get("VERIFY_MIN_TASK_SEC", "900"))
 VERIFY_ENABLED = os.environ.get("VERIFY", "1") != "0"
@@ -910,6 +916,7 @@ class Agent:
     # whether calls go to the Responses API rather than Chat Completions
     self.responses = MODEL.lower().startswith(RESPONSES_MODELS)
     self.finish_margin = FINISH_MARGIN_SEC
+    self.turns_total = 0
 
   async def run(
       self,
@@ -957,16 +964,19 @@ class Agent:
         },
         {"role": "user", "content": user or self.session.instruction},
     ]
-    return await self._loop()
+    return await self._loop(
+        min_turns=(MIN_VERIFIER_TURNS if self.read_only
+                   else MIN_WORKER_TURNS))
 
-  async def continue_run(self, prompt: str) -> str:
+  async def continue_run(self, prompt: str,
+                         min_turns: int = MIN_FIX_TURNS) -> str:
     """Appends a follow-up prompt and continues the same conversation."""
     self.messages.append({"role": "user", "content": prompt})
-    return await self._loop()
+    return await self._loop(min_turns=min_turns)
 
-  async def _loop(self) -> str:
+  async def _loop(self, min_turns: int = 0) -> str:
     # head: the text of an answer cut off at the output limit
-    nudges, head, turns, nudged = 0, "", 0, set()
+    nudges, head, turns, nudged, early = 0, "", 0, set(), 0
     while True:
       left = self.session.time_left()
       # wrap up early enough that the summary call itself ends before the
@@ -1006,6 +1016,25 @@ class Agent:
               ),
           })
           continue
+        if visible(reply.text) and turns < min_turns and early < 3:
+          # Round-4 safeguard: a text summary is not completion. Weak
+          # models quit after a few turns with empty/missing files while
+          # hours remain; force real tool work before accepting finish.
+          left_now = self.session.time_left()
+          if left_now is None or left_now > self.finish_margin + 300:
+            early += 1
+            self.messages.append({
+                "role": "user",
+                "content": (
+                    "NOT DONE: you have used only "
+                    f"{turns} tool turn(s). Do not finish yet. Use tools "
+                    "now: create/complete every deliverable at its exact "
+                    "contract path, reopen and validate each file "
+                    "(non-empty, parses, coverage complete), run your "
+                    "feasibility/agreement checks, and only then answer "
+                    "with the final summary."),
+            })
+            continue
         if visible(reply.text) or nudges >= 2:
           return text or self.session.final_message
         nudges += 1  # only consecutive empty turns end the run
@@ -1033,6 +1062,7 @@ class Agent:
             {"role": "tool", "tool_call_id": call["id"], "content": result}
         )
       turns += 1
+      self.turns_total += 1
       checkpoints = {
           8: ("CHECKPOINT 1: write your contract+checklist file now (every "
               "deliverable, sheet/section, combination, expected row count) "
@@ -2081,11 +2111,11 @@ def candidate_paths(instruction: str) -> list[str]:
 async def missing_paths(
     session: taskbridge.Session, paths: list[str]
 ) -> list[str]:
-  """Returns which of `paths` do not exist in the task container."""
+  """Returns which of `paths` are missing OR EMPTY in the container."""
   if not paths:
     return []
   checks = "; ".join(
-      f"test -e {shlex.quote(path)} || echo {shlex.quote(path)}"
+      f"test -s {shlex.quote(path)} || echo {shlex.quote(path)}"
       for path in paths
   )
   try:
@@ -2098,6 +2128,143 @@ async def missing_paths(
       if line.strip()
   }
   return [path for path in paths if path in missing]
+
+
+async def deliverable_state(session: taskbridge.Session) -> dict[str, Any]:
+  """Deterministic deliverable health: missing/empty paths + empty package.
+
+  Candidate paths named in the instruction that are missing or zero-byte,
+  plus whether any non-empty file exists under an output/ dir or as a
+  submission.zip. Inputs named in the instruction that exist non-empty
+  are fine; a missing input-looking path is reported but the caller
+  phrases it as "create if it is a deliverable".
+  """
+  paths = candidate_paths(session.instruction)
+  bad = await missing_paths(session, paths)
+  command = (
+      "find . -type f -size +0c "
+      "\\( -path '*/output/*' -o -name 'submission.zip' \\) "
+      "2>/dev/null | head -n 5"
+  )
+  try:
+    result = await session.exec(command, timeout_sec=30)
+    package_files = [ln for ln in (result.get("output") or "").splitlines()
+                     if ln.strip()]
+  except Exception:  # pylint: disable=broad-exception-caught
+    package_files = ["unknown"]
+  wants_package = bool(re.search(
+      r"output/|submission\\.zip", session.instruction or "", re.I))
+  return {
+      "bad_paths": bad,
+      "empty_package": wants_package and not package_files,
+      "package_files": package_files,
+  }
+
+
+async def rescue_drafts(session: taskbridge.Session,
+                        bad_paths: list[str]) -> list[str]:
+  """Copies same-basename drafts to missing/empty deliverable paths.
+
+  Generic and content-preserving: if the model wrote report.pdf in the
+  wrong directory, copy the newest non-empty same-name file to the
+  contract path. Also builds submission.zip from a non-empty output/
+  directory when the zip itself is missing/empty. Never fabricates
+  content. Returns human-readable actions taken.
+  """
+  actions: list[str] = []
+  for path in bad_paths:
+    base = path.rsplit("/", 1)[-1]
+    if not base or base == "submission.zip":
+      continue
+    script = (
+        f"src=$(find . -type f -name {shlex.quote(base)} -size +0c "
+        f"! -path {shlex.quote('./' + path)} -printf '%T@ %p\\n' "
+        "2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-); "
+        'if [ -n "$src" ]; then '
+        f"mkdir -p {shlex.quote(path.rsplit('/', 1)[0] or '.')} && "
+        f"cp \"$src\" {shlex.quote(path)} && echo \"copied $src\"; fi"
+    )
+    try:
+      result = await session.exec(script, timeout_sec=60)
+      out = (result.get("output") or "").strip()
+    except Exception:  # pylint: disable=broad-exception-caught
+      out = ""
+    if out.startswith("copied "):
+      actions.append(f"{out} -> {path}")
+  # submission.zip from output/ contents
+  zip_paths = [p for p in bad_paths if p.endswith("submission.zip")]
+  for zpath in zip_paths:
+    zdir = zpath.rsplit("/", 1)[0] if "/" in zpath else "."
+    target = zpath if zpath.startswith("/") else f"$(pwd)/{zpath}"
+    script = (
+        f'target="{target}"; '
+        f"for d in {shlex.quote(zdir + '/output')} output ./output; do "
+        'if [ -d "$d" ] && [ -n "$(find \"$d\" -type f -size +0c '
+        '2>/dev/null | head -n 1)" ]; then '
+        f"mkdir -p {shlex.quote(zdir)} && rm -f \"$target\" && "
+        '(cd \"$d\" && zip -qr \"$target\" . -x submission.zip) '
+        '&& echo "zipped $d"; break; fi; done'
+    )
+    try:
+      result = await session.exec(script, timeout_sec=120)
+      out = (result.get("output") or "").strip()
+    except Exception:  # pylint: disable=broad-exception-caught
+      out = ""
+    if out.startswith("zipped "):
+      actions.append(f"{out} -> {zpath}")
+  return actions
+
+
+async def safeguard_deliverables(session: taskbridge.Session,
+                                 worker: Agent, summary: str) -> str:
+  """Never finish with missing/empty deliverables while time remains.
+
+  Loop: deterministic check -> rescue-copy drafts -> recheck -> force a
+  worker fix round with the exact bad paths. Bounded by
+  MAX_SAFEGUARD_ROUNDS and the finish margin.
+  """
+  for round_no in range(MAX_SAFEGUARD_ROUNDS):
+    state = await deliverable_state(session)
+    bad = state["bad_paths"]
+    if not bad and not state["empty_package"]:
+      return summary
+    left = session.time_left()
+    if left is not None and left <= FINISH_MARGIN_SEC * 1.5:
+      await session.log(
+          f"safeguard: bad deliverables {bad} empty_package="
+          f"{state['empty_package']} but only {int(left)}s left")
+      return summary
+    actions = await rescue_drafts(session, bad)
+    if actions:
+      await session.log("safeguard rescue: " + "; ".join(actions))
+      state = await deliverable_state(session)
+      bad = state["bad_paths"]
+      if not bad and not state["empty_package"]:
+        return summary
+    await session.log(
+        f"safeguard round {round_no}: forcing fix for {bad} "
+        f"empty_package={state['empty_package']}")
+    worker.stop_at_left = max(
+        FINISH_MARGIN_SEC, (session.time_left() or 0) * 0.15)
+    try:
+      summary = await worker.continue_run(
+        "DELIVERABLE EMERGENCY: the harness deterministically checked "
+        "the filesystem. These paths named in the task are MISSING or "
+        "EMPTY (zero bytes): " + (", ".join(bad) or "(none)")
+        + ("; and no non-empty file exists under output/ or as "
+           "submission.zip." if state["empty_package"] else ".")
+        + "\nYour previous summary does not count as delivery. Use "
+        "tools NOW: write real, complete, non-empty deliverable files "
+        "at the exact contract paths (copy/rebuild drafts if they "
+        "exist elsewhere), then reopen each with code and print its "
+        "size and a parse check. Do not answer with a summary until "
+        "every deliverable exists non-empty and validates.",
+        min_turns=MIN_FIX_TURNS,
+      )
+    except Exception as exc:  # safeguard must never lose the task
+      await session.log(f"safeguard: fix round failed ({exc})")
+      return summary
+  return summary
 
 
 def verdict_passed(verdict: str) -> bool:
@@ -2181,6 +2348,7 @@ async def solve(session: taskbridge.Session) -> str:
   worker = Agent(session, stop_at_left=reserve)
   inventory = await preflight(session)
   summary = await worker.run(user=session.instruction + inventory)
+  summary = await safeguard_deliverables(session, worker, summary)
   if not verify:
     return summary
   try:
@@ -2204,8 +2372,14 @@ async def solve(session: taskbridge.Session) -> str:
           inventory=await package_inventory(session),
       )
       await session.log(f"verifier (round {fix_round}): {verdict[:1500]}")
-      if verdict_passed(verdict):
+      state = await deliverable_state(session)
+      if verdict_passed(verdict) and not state["bad_paths"] \
+          and not state["empty_package"]:
         break
+      if verdict_passed(verdict):
+        verdict = ("GAPS\nVerifier passed but deterministic check "
+                   "found missing/empty deliverables: "
+                   + ", ".join(state["bad_paths"]))
       gaps = verdict.strip()
       if missing:
         gaps += (
@@ -2230,6 +2404,7 @@ async def solve(session: taskbridge.Session) -> str:
           "each deliverable's exact path, key results with units, codes "
           "applied, and main assumptions."
       )
+      summary = await safeguard_deliverables(session, worker, summary)
   except Exception as exc:  # pylint: disable=broad-exception-caught
     # verification is an enhancement, never a single point of failure
     try:
