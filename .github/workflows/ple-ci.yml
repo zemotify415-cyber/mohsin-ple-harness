@@ -70,7 +70,7 @@ jobs:
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
           case "${{ inputs.model }}" in
-            openai-compatible/*) printf 'MODEL_API_KEY=%s\n' "$MODEL_API_KEY" >> local.env ;;
+            openai-compatible/*) printf 'MODEL_API_KEY=anonymous\n' >> local.env ;;
           esac
           uv run python -m kit check ../my-harness --env-file local.env || uv run python -m kit check ../my-harness
       - name: Cache dev tasks
@@ -117,7 +117,7 @@ jobs:
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
           case "${{ inputs.model }}" in
-            openai-compatible/*) printf 'MODEL_API_KEY=%s\n' "$MODEL_API_KEY" >> local.env ;;
+            openai-compatible/*) printf 'MODEL_API_KEY=anonymous\n' >> local.env ;;
           esac
           if [ -n "${{ inputs.tasks }}" ]; then
             uv run python eval/run.py ../my-harness --env-file local.env --tasks "${{ inputs.tasks }}" --tasks-dir ../ple-tasks/tasks --trials 1 || true
