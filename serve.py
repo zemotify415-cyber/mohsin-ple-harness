@@ -73,12 +73,12 @@ RESPONSES_ONLY = re.compile(
 # (marked()); other models cache on their own.
 CACHE_MARK = "claude" in MODEL.lower()
 COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "150000"))
-TOOL_RESULT_CHARS = 30_000
+TOOL_RESULT_CHARS = 12_000  # weak-model token diet: dump to files, grep slices
 # MCP tools are offered as functions up to this many characters of JSON in all
 DIRECT_MCP_CHARS = 40_000
 # functions one request may offer (OpenAI's limit), the built-in four included
 MAX_TOOLS = 128
-KEEP_RECENT_RESULTS = 12
+KEEP_RECENT_RESULTS = 8
 FINISH_MARGIN_SEC = 180
 # Verification phase (see solve()): share of the task budget reserved for
 # verify+fix, fix rounds allowed, verifier reasoning effort, and the shortest
@@ -178,8 +178,12 @@ numbers match your calculations. If the task states how it is checked, run that 
 7. INDEPENDENT RECOMPUTATION. Recompute the few numbers the grade most depends on by a second, independent \
 route (different formula, equilibrium/balance check, or order-of-magnitude bound) and reconcile any \
 disagreement before finishing.
-8. TIME. You have about {minutes} minutes in total; the time left is shown after tool results. Budget it: \
-draft first, refine second, and always leave time to write the final summary. An independent verifier will \
+8. COVERAGE BEATS POLISH. Graders award per-item/per-family credit: a missing row, section, scenario or register entry scores zero for that item however good the rest is. Before computing, write a checklist file enumerating EVERY graded item (each deliverable, sheet, column, scenario x line/station combination, required section and table) with its expected row count, and tick items off only when written and re-opened. If a constraint/assumption register is scored and extra genuine rows are neutral, file MANY rows (aim 60-120, one document and one clause per row, clause ids copied verbatim from the source, values exactly as stated) rather than a shortlist: recall is usually the binding constraint, but never invent a clause or cite a superseded or wrong-project document, which poisons precision. Likewise fill every enumerated combination even when a value is zero or repeats.
+9. ONE SOURCE OF TRUTH. Generate ALL deliverables from one saved script and one set of computed data structures; never hand-type a number into a second file (pdf, narrative, summary) that was computed for a spreadsheet. Cross-file disagreement is a classic zero-credit failure. End with an automated agreement check: re-open every deliverable, assert sheet/section names and headers match the contract/template EXACTLY, assert row counts equal your checklist enumeration, and assert totals/key values agree across files; print PASS/FAIL per item and fix every FAIL before finishing. Start spreadsheets/drawings from the provided templates, preserving names, headers, layers and units.
+10. GOVERNING DOCUMENTS. List superseded/archive/wrong-project documents explicitly and never cite or use them; where documents conflict, follow the stated precedence (e.g. as-built over design, later revision, project-specific over generic) and record each conflict and resolution in the deliverable.
+11. TOKEN DIET. Do not dump whole PDFs/spreadsheets/drawings into context repeatedly: extract text/tables to files once, then grep/head the slices you need and print compact summaries (shapes, headers, min/max, counts). Write code to files and re-run it instead of re-sending long inline scripts.
+12. TIME. You have about {minutes} minutes in total; the time left is shown after tool results. Budget it: \
+write a first COMPLETE deliverable set by about step 15 or 20% of the time, whichever comes first, then refine in place; draft first, refine second, and always leave time to write the final summary. An independent verifier will \
 review your deliverables afterwards, so make files self-explanatory: state assumptions, units, codes and \
 key results inside the deliverables themselves, not only in your summary.
 
@@ -200,6 +204,7 @@ is a gap even if its content is right.
 - Recompute the key numbers independently with code from the input files; do not reuse the worker's \
 arithmetic. Check units, magnitudes, sign conventions, load cases/combinations, and that stated codes, \
 standards and assumptions are actually applied consistently.
+- Check COVERAGE, not just correctness: enumerate every graded item/combination from the task (sheets, columns, scenarios x lines/stations, sections, tables, register rows) and count what is actually present; missing combinations and a thin register are gaps even if present values are right. Assert headers/sheet names match the contract or template exactly, and that totals/key numbers agree across every file and the summary (recompute from the files, not the summary).
 - Look for the classic failure modes: missing deliverable, placeholder/TODO content, numbers that disagree \
 between files or with the summary, unstated or unjustified assumptions, results that fail the task's own \
 stated checks or tolerances.
@@ -955,7 +960,7 @@ class Agent:
 
   async def _loop(self) -> str:
     # head: the text of an answer cut off at the output limit
-    nudges, head = 0, ""
+    nudges, head, turns, nudged = 0, "", 0, False
     while True:
       left = self.session.time_left()
       # wrap up early enough that the summary call itself ends before the
@@ -1021,6 +1026,17 @@ class Agent:
         self.messages.append(
             {"role": "tool", "tool_call_id": call["id"], "content": result}
         )
+      turns += 1
+      if self.role == "worker" and not nudged and turns >= 15:
+        nudged = True
+        self.messages.append({"role": "user", "content": (
+            "CHECKPOINT: by now a first COMPLETE deliverable set should exist "
+            "at the exact contract paths (rough is fine). If it does not, "
+            "stop exploring and write it now from your checklist, then "
+            "refine in place. Confirm coverage: every enumerated "
+            "combination/section/register row present, headers exact, "
+            "numbers generated from one script and agreeing across files."
+        )})
       left = self.session.time_left()
       if left is not None:
         self.messages[-1]["content"] += f"\n[{int(left // 60)} minutes left]"
