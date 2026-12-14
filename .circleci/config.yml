@@ -1,0 +1,150 @@
+# PLE kit check / dev run on CircleCI (port of .github/workflows/ple-ci.yml).
+# Trigger manually with pipeline parameters (CircleCI UI: Trigger Pipeline,
+# or API v2 POST /project/gh/<org>/<repo>/pipeline with parameters).
+# Required project env vars: HF_TOKEN, GEMINI_API_KEY
+# Optional: DEV_MODEL_KEY (openai-compatible models), OPENAI_API_KEY,
+#           ANTHROPIC_API_KEY, JUDGE_BASE_URL/JUDGE_API_KEY/JUDGE_MODEL
+version: 2.1
+
+parameters:
+  mode:
+    type: enum
+    enum: [kit-check, dev-run]
+    default: dev-run
+  tasks:
+    type: string
+    default: "wind-diaphragm-shear,heat-rejection-life-cycle-cost"
+  model:
+    type: string
+    default: "gemini/gemini-3.5-flash-lite"
+
+jobs:
+  ple:
+    machine:
+      image: ubuntu-2204:current
+      docker_layer_caching: false
+    # medium = 2 vCPU / 7.5GB (free-plan friendly); use large for more RAM.
+    resource_class: medium
+    working_directory: ~/project
+    environment:
+      MODE: << pipeline.parameters.mode >>
+      TASKS: << pipeline.parameters.tasks >>
+      MODEL: << pipeline.parameters.model >>
+    steps:
+      - checkout
+      - run:
+          name: Clone PLE kit
+          command: |
+            git clone --depth 1 https://github.com/google-research/ple.git ~/ple
+            df -h; free -h; nproc; docker --version
+      - run:
+          name: Install uv + Harbor
+          command: |
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
+            export PATH="$HOME/.local/bin:$PATH"
+            uv tool install harbor==0.20.0 --with websockets
+            uv --version; harbor --version || true
+      - run:
+          name: Prepare submission (model rewrite + env file)
+          command: |
+            set -euo pipefail
+            # Work on a copy so the checked-out repo stays pristine.
+            cp -r ~/project ~/harness
+            cd ~/harness
+            sed -i "s|^model_api:.*|model_api: ${MODEL}|" submission.yaml
+            case "$MODEL" in
+              gemini/*|openai-compatible/*)
+                sed -i 's/COMPACT_AT_TOKENS: "400000"/COMPACT_AT_TOKENS: "60000"/' submission.yaml ;;
+            esac
+            if [[ "$MODEL" == openai-compatible/* ]]; then
+              # Kilo gateway (anonymous) as in the GitHub workflow.
+              grep -q '^model_base_url:' submission.yaml || \
+                sed -i "/^model_api:/a model_base_url: https://api.kilo.ai/api/gateway" submission.yaml
+              if ! grep -q 'MAX_OUTPUT_TOKENS' submission.yaml; then
+                sed -i '/^env:/a\  MAX_OUTPUT_TOKENS: "8000"' submission.yaml
+              fi
+            fi
+            cat submission.yaml
+            # Env file for eval/run.py (keys from CircleCI project env vars).
+            : > ~/local.env
+            [ -n "${HF_TOKEN:-}" ]        && echo "HF_TOKEN=${HF_TOKEN}" >> ~/local.env
+            [ -n "${GEMINI_API_KEY:-}" ]  && echo "GEMINI_API_KEY=${GEMINI_API_KEY}" >> ~/local.env
+            [ -n "${OPENAI_API_KEY:-}" ]  && echo "OPENAI_API_KEY=${OPENAI_API_KEY}" >> ~/local.env
+            [ -n "${ANTHROPIC_API_KEY:-}" ] && echo "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}" >> ~/local.env
+            if [[ "$MODEL" == openai-compatible/* ]]; then
+              echo "MODEL_API_KEY=${DEV_MODEL_KEY:-anonymous}" >> ~/local.env
+            fi
+            [ -n "${JUDGE_BASE_URL:-}" ] && echo "JUDGE_BASE_URL=${JUDGE_BASE_URL}" >> ~/local.env
+            [ -n "${JUDGE_API_KEY:-}" ]  && echo "JUDGE_API_KEY=${JUDGE_API_KEY}" >> ~/local.env
+            [ -n "${JUDGE_MODEL:-}" ]    && echo "JUDGE_MODEL=${JUDGE_MODEL}" >> ~/local.env
+            echo "env keys:"; cut -d= -f1 ~/local.env
+      - when:
+          condition:
+            equal: [kit-check, << pipeline.parameters.mode >>]
+          steps:
+            - run:
+                name: Kit check
+                command: |
+                  cd ~/ple
+                  uv run python -m kit check ~/harness --env-file ~/local.env
+      - when:
+          condition:
+            equal: [dev-run, << pipeline.parameters.mode >>]
+          steps:
+            - run:
+                name: Download requested HF tasks + cap resources
+                command: |
+                  set -euo pipefail
+                  cd ~/ple
+                  uv run --with huggingface_hub python - <<'PY'
+                  import os
+                  from huggingface_hub import snapshot_download
+                  tasks = [t.strip() for t in os.environ["TASKS"].split(",") if t.strip()]
+                  patterns = [f"tasks/{t}/*" for t in tasks]
+                  snapshot_download(
+                      repo_id="google/physical-engineerings-last-exam",
+                      repo_type="dataset",
+                      token=os.environ.get("HF_TOKEN"),
+                      allow_patterns=patterns,
+                      local_dir=os.path.expanduser("~/ple-tasks"),
+                  )
+                  print("downloaded:", tasks)
+                  PY
+                  # Cap each task to the runner: 2 CPU / 4096 MB (local testing only).
+                  for t in ${TASKS//,/ }; do
+                    f=~/ple-tasks/tasks/$t/task.toml
+                    [ -f "$f" ] || { echo "MISSING $f"; exit 1; }
+                    sed -i -E 's/^cpus *=.*/cpus = 2/; s/^memory_mb *=.*/memory_mb = 4096/' "$f"
+                    grep -E '^(cpus|memory_mb)' "$f" || true
+                  done
+            - run:
+                name: Dev run
+                no_output_timeout: 350m
+                command: |
+                  cd ~/ple
+                  set +e
+                  uv run python eval/run.py ~/harness \
+                    --env-file ~/local.env \
+                    --tasks "$TASKS" \
+                    --tasks-dir ~/ple-tasks/tasks \
+                    --out ~/ple-run-output
+                  echo "eval exit code: $?" | tee ~/ple-run-output-exit.txt
+                  # Do not fail the job on partial artifacts; results are in artifacts.
+                  exit 0
+            - run:
+                name: Show results summary
+                command: |
+                  cat ~/ple-run-output/results.json 2>/dev/null | head -c 4000 || echo "no results.json"
+                  echo; df -h
+      - store_artifacts:
+          path: ~/ple-run-output
+          destination: ple-run-output
+      - store_artifacts:
+          path: ~/harness/artifacts
+          destination: harness-artifacts
+
+workflows:
+  ple-ci:
+    jobs:
+      - ple
