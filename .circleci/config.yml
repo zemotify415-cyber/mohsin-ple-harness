@@ -97,7 +97,7 @@ jobs:
                 command: |
                   set -euo pipefail
                   cd ~/ple
-                  uv run --with huggingface_hub python - <<'PY'
+                  uv run --with huggingface_hub python - \<<'PY'
                   import os
                   from huggingface_hub import snapshot_download
                   tasks = [t.strip() for t in os.environ["TASKS"].split(",") if t.strip()]
