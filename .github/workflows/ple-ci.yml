@@ -40,6 +40,8 @@ jobs:
           uv tool install harbor==0.20.0 --with websockets
           docker --version
       - name: Point harness at local model for this run
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
         working-directory: my-harness
         run: |
           cp submission.yaml submission.yaml.submitted
@@ -47,9 +49,9 @@ jobs:
           case "${{ inputs.model }}" in
             openai-compatible/*)
               if grep -q '^model_base_url:' submission.yaml; then
-                sed -i "s|^model_base_url:.*|model_base_url: https://api.kilo.ai/api/gateway|" submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
+                sed -i "s|^model_base_url:.*|model_base_url: https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/ai/v1|" submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
               else
-                printf 'model_base_url: https://api.kilo.ai/api/gateway\n' >> submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
+                printf "model_base_url: https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/ai/v1\n" >> submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
               fi
               grep -q MAX_OUTPUT_TOKENS submission.yaml || sed -i '/COMPACT_AT_TOKENS/a\  MAX_OUTPUT_TOKENS: "8000"' submission.yaml
               ;;
@@ -70,7 +72,7 @@ jobs:
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
           case "${{ inputs.model }}" in
-            openai-compatible/*) printf 'MODEL_API_KEY=anonymous\n' >> local.env ;;
+            openai-compatible/*) printf 'MODEL_API_KEY=%s\n' "$MODEL_API_KEY" >> local.env ;;
           esac
           uv run python -m kit check ../my-harness --env-file local.env || uv run python -m kit check ../my-harness
       - name: Cache dev tasks
@@ -117,7 +119,7 @@ jobs:
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
           case "${{ inputs.model }}" in
-            openai-compatible/*) printf 'MODEL_API_KEY=anonymous\n' >> local.env ;;
+            openai-compatible/*) printf 'MODEL_API_KEY=%s\n' "$MODEL_API_KEY" >> local.env ;;
           esac
           if [ -n "${{ inputs.tasks }}" ]; then
             uv run python eval/run.py ../my-harness --env-file local.env --tasks "${{ inputs.tasks }}" --tasks-dir ../ple-tasks/tasks --trials 1 || true
