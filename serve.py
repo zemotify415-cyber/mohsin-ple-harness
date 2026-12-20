@@ -55,7 +55,11 @@ import openai
 import taskbridge
 
 MODEL = os.environ.get("MODEL_NAME", "")
-if MODEL.startswith("cf-"): MODEL = "@cf/" + MODEL[3:]
+# Cloudflare Workers AI model ids start with "@cf/", but submission.yaml's
+# validator rejects a leading "@", so configs spell it "cf-..." and we
+# restore the "@" here (cf-openai/gpt-oss-120b -> @cf/openai/gpt-oss-120b).
+if MODEL.startswith("cf-"):
+  MODEL = "@cf/" + MODEL[3:]
 # The model's highest reasoning level: max for Claude, GLM, GPT-6 and
 # DeepSeek-V4, high for the others (Gemini refuses max). REASONING_EFFORT
 # overrides it.
@@ -537,20 +541,50 @@ def drop_thinking(
   return message
 
 
+def flatten_content(content: Any) -> Any:
+  """Flattens a content-parts array to a plain string.
+
+  Cloudflare Workers AI (`@cf/...`) rejects OpenAI-style content arrays
+  (`[{"type": "text", "text": ...}]`), so text parts are joined and any
+  non-text part is dropped with a placeholder. Strings and `None` pass
+  through unchanged.
+  """
+  if not isinstance(content, list):
+    return content
+  parts = []
+  for part in content:
+    if isinstance(part, str):
+      parts.append(part)
+    elif isinstance(part, dict):
+      text = part.get("text") or part.get("content")
+      parts.append(text if isinstance(text, str) else f"[{part.get('type', 'unknown')} content not shown]")
+    else:
+      parts.append(str(part))
+  return "\n".join(p for p in parts if p)
+
+
 def marked(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
   """Returns the messages a Chat Completions call sends.
 
   For Claude, this is a copy whose system prompt and newest message carry
   `cache_control` (2 of Claude's 4 cache breakpoints), so every turn reads the
   conversation so far from the cache instead of paying for all of it again.
-  The stored conversation stays as it is.
+  For Cloudflare Workers AI (`@cf/...`), content arrays are flattened to
+  plain strings, which that API requires. The stored conversation stays as
+  it is.
 
   Args:
     messages: The conversation so far.
 
   Returns:
-    `messages` itself for other models, or the marked copy for Claude.
+    `messages` itself for other models, or the adjusted copy.
   """
+  if MODEL.startswith("@cf/"):
+    return [
+        {**m, "content": flatten_content(m.get("content"))}
+        if isinstance(m.get("content"), list) else m
+        for m in messages
+    ]
   if not CACHE_MARK:
     return messages
   out = list(messages)
@@ -590,10 +624,11 @@ def response_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
       items.append({
           "type": "function_call_output",
           "call_id": m["tool_call_id"],
-          "output": m["content"],
+          "output": flatten_content(m["content"]) if MODEL.startswith("@cf/") else m["content"],
       })
     elif m["role"] != "assistant":
-      items.append({"role": m["role"], "content": m["content"]})
+      content = flatten_content(m["content"]) if MODEL.startswith("@cf/") else m["content"]
+      items.append({"role": m["role"], "content": content})
     elif "output_items" in m:
       calls = iter(m.get("tool_calls") or [])
       for item in m["output_items"]:
@@ -610,7 +645,8 @@ def response_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         items.append(item)
     else:
       if m.get("content"):
-        items.append({"role": "assistant", "content": m["content"]})
+        content = flatten_content(m["content"]) if MODEL.startswith("@cf/") else m["content"]
+        items.append({"role": "assistant", "content": content})
       items += [
           {
               "type": "function_call",
@@ -2131,6 +2167,69 @@ async def missing_paths(
   return [path for path in paths if path in missing]
 
 
+# A deliverable can exist, be non-empty, and still be a stub: on
+# 2026-12-20 a specification task shipped six .docx sections of
+# 89-251 words each (written from scratch instead of editing the
+# guide specifications) plus a 6-row register, and scored a measured
+# 0.000 while every existence check passed. Deterministic depth
+# check: .docx entries inside submission.zip (or loose under output/)
+# with very few words are treated like missing deliverables.
+THIN_DOCX_WORDS = int(os.environ.get("THIN_DOCX_WORDS", "300"))
+
+_THIN_CHECK = r"""
+import io, os, re, sys, zipfile
+limit = int(sys.argv[1])
+def docx_words(data):
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+        xml = z.read("word/document.xml").decode("utf-8", "replace")
+    except Exception:
+        return None
+    return len(re.sub(r"<[^>]+>", " ", xml).split())
+thin = []
+zips = []
+for root, dirs, files in os.walk("."):
+    if "node_modules" in root:
+        continue
+    for f in files:
+        path = os.path.join(root, f)
+        if f == "submission.zip":
+            zips.append(path)
+        elif f.lower().endswith(".docx") and "/output/" in path:
+            try:
+                w = docx_words(open(path, "rb").read())
+            except Exception:
+                w = None
+            if w is not None and w < limit:
+                thin.append("%s (%d words)" % (path, w))
+for zp in sorted(zips, key=lambda x: -os.path.getmtime(x))[:2]:
+    try:
+        z = zipfile.ZipFile(zp)
+    except Exception:
+        continue
+    for name in z.namelist():
+        if name.lower().endswith(".docx"):
+            w = docx_words(z.read(name))
+            if w is not None and w < limit:
+                thin.append("%s!%s (%d words)" % (zp, name, w))
+print("\n".join(thin[:12]))
+"""
+
+
+async def thin_deliverables(session: taskbridge.Session) -> list[str]:
+  """Stub .docx deliverables (exist but almost no content)."""
+  command = (
+      "python3 - " + str(THIN_DOCX_WORDS) + " <<'PYEOF'\n"
+      + _THIN_CHECK + "PYEOF"
+  )
+  try:
+    result = await session.exec(command, timeout_sec=60)
+  except Exception:  # pylint: disable=broad-exception-caught
+    return []
+  return [ln.strip() for ln in (result.get("output") or "").splitlines()
+          if " words)" in ln]
+
+
 async def deliverable_state(session: taskbridge.Session) -> dict[str, Any]:
   """Deterministic deliverable health: missing/empty paths + empty package.
 
@@ -2159,6 +2258,7 @@ async def deliverable_state(session: taskbridge.Session) -> dict[str, Any]:
       "bad_paths": bad,
       "empty_package": wants_package and not package_files,
       "package_files": package_files,
+      "thin_files": await thin_deliverables(session),
   }
 
 
@@ -2227,7 +2327,8 @@ async def safeguard_deliverables(session: taskbridge.Session,
   for round_no in range(MAX_SAFEGUARD_ROUNDS):
     state = await deliverable_state(session)
     bad = state["bad_paths"]
-    if not bad and not state["empty_package"]:
+    if not bad and not state["empty_package"] \
+        and not state.get("thin_files"):
       return summary
     left = session.time_left()
     if left is not None and left <= FINISH_MARGIN_SEC * 1.5:
@@ -2240,7 +2341,8 @@ async def safeguard_deliverables(session: taskbridge.Session,
       await session.log("safeguard rescue: " + "; ".join(actions))
       state = await deliverable_state(session)
       bad = state["bad_paths"]
-      if not bad and not state["empty_package"]:
+      if not bad and not state["empty_package"] \
+          and not state.get("thin_files"):
         return summary
     await session.log(
         f"safeguard round {round_no}: forcing fix for {bad} "
@@ -2253,7 +2355,18 @@ async def safeguard_deliverables(session: taskbridge.Session,
         "the filesystem. These paths named in the task are MISSING or "
         "EMPTY (zero bytes): " + (", ".join(bad) or "(none)")
         + ("; and no non-empty file exists under output/ or as "
-           "submission.zip." if state["empty_package"] else ".")
+           "submission.zip" if state["empty_package"] else "")
+        + ("; and these deliverable documents are STUBS with almost "
+           "no content: " + ", ".join(state.get("thin_files") or [])
+           + ". A stub scores zero even though the file exists. "
+           "Expand each one into a complete document: where the task "
+           "says to edit a guide/template/source document, start "
+           "from that document's actual text and tailor it (never "
+           "write a short section from scratch), keep its structure, "
+           "and make every register/schedule sheet carry the full "
+           "row count the task implies"
+           if state.get("thin_files") else "")
+        + "."
         + "\nYour previous summary does not count as delivery. Use "
         "tools NOW: write real, complete, non-empty deliverable files "
         "at the exact contract paths (copy/rebuild drafts if they "
@@ -2375,12 +2488,16 @@ async def solve(session: taskbridge.Session) -> str:
       await session.log(f"verifier (round {fix_round}): {verdict[:1500]}")
       state = await deliverable_state(session)
       if verdict_passed(verdict) and not state["bad_paths"] \
-          and not state["empty_package"]:
+          and not state["empty_package"] \
+          and not state.get("thin_files"):
         break
       if verdict_passed(verdict):
         verdict = ("GAPS\nVerifier passed but deterministic check "
                    "found missing/empty deliverables: "
-                   + ", ".join(state["bad_paths"]))
+                   + ", ".join(state["bad_paths"])
+                   + ("; stub documents with almost no content: "
+                      + ", ".join(state.get("thin_files") or [])
+                      if state.get("thin_files") else ""))
       gaps = verdict.strip()
       if missing:
         gaps += (
