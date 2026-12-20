@@ -581,8 +581,7 @@ def marked(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
   """
   if MODEL.startswith("@cf/"):
     return [
-        {**m, "content": flatten_content(m.get("content"))}
-        if isinstance(m.get("content"), list) else m
+        {**m, "content": flatten_content(m.get("content")) or ""}
         for m in messages
     ]
   if not CACHE_MARK:
