@@ -55,6 +55,7 @@ import openai
 import taskbridge
 
 MODEL = os.environ.get("MODEL_NAME", "")
+if MODEL.startswith("cf-"): MODEL = "@cf/" + MODEL[3:]
 # The model's highest reasoning level: max for Claude, GLM, GPT-6 and
 # DeepSeek-V4, high for the others (Gemini refuses max). REASONING_EFFORT
 # overrides it.
