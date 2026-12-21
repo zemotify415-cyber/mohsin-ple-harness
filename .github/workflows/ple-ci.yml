@@ -49,9 +49,9 @@ jobs:
           case "${{ inputs.model }}" in
             openai-compatible/*)
               if grep -q '^model_base_url:' submission.yaml; then
-                sed -i "s|^model_base_url:.*|model_base_url: https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/ai/v1|" submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
+                sed -i "s|^model_base_url:.*|model_base_url: https://api.cohere.ai/compatibility/v1|" submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
               else
-                printf "model_base_url: https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/ai/v1\n" >> submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
+                printf "model_base_url: https://api.cohere.ai/compatibility/v1\n" >> submission.yaml; sed -i -E 's/COMPACT_AT_TOKENS: "[0-9]+"/COMPACT_AT_TOKENS: "60000"/' submission.yaml
               fi
               grep -q MAX_OUTPUT_TOKENS submission.yaml || sed -i '/COMPACT_AT_TOKENS/a\  MAX_OUTPUT_TOKENS: "8000"' submission.yaml
               ;;
@@ -68,7 +68,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          MODEL_API_KEY: ${{ secrets.DEV_MODEL_KEY }}
+          MODEL_API_KEY: ${{ secrets.COHERE_API_KEY }}
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
           case "${{ inputs.model }}" in
@@ -115,7 +115,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          MODEL_API_KEY: ${{ secrets.DEV_MODEL_KEY }}
+          MODEL_API_KEY: ${{ secrets.COHERE_API_KEY }}
         run: |
           printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > local.env
           case "${{ inputs.model }}" in
